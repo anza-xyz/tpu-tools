@@ -3,15 +3,21 @@
 //! Account files store payer keypairs that can be reused between benchmark
 //! runs, avoiding repeated account creation on public clusters.
 use {
-    crate::accounts_creator::{AccountsCreator, Error as AccountsCreatorError},
+    crate::{
+        accounts_creator::{
+            AccountsCreator, Error as AccountsCreatorError, Transport, create_tpu_transport,
+        },
+        cli::{AccountCreationTransport, LeaderTracker, WriteAccounts},
+    },
     log::error,
     serde::{Deserialize, Serialize},
     solana_keypair::Keypair,
     solana_rpc_client::nonblocking::rpc_client::RpcClient,
     solana_rpc_client_api::client_error::Error as RpcClientError,
     solana_signer::Signer,
-    std::{fs::File, io::Write, path::PathBuf, sync::Arc},
+    std::{fs::File, io::Write, net::SocketAddr, path::PathBuf, sync::Arc},
     thiserror::Error,
+    tokio_util::sync::CancellationToken,
 };
 
 #[derive(Debug, Error)]
@@ -98,12 +104,14 @@ pub async fn create_ephemeral_accounts(
     num_payers: usize,
     payers_account_balance_lamports: u64,
     validate_accounts: bool,
+    transport: Transport,
 ) -> Result<AccountsFile, Error> {
     let accounts_creator = AccountsCreator::new(
         rpc_client.clone(),
         authority,
         num_payers,
         payers_account_balance_lamports,
+        transport,
     );
     let accounts = accounts_creator.create().await?;
     if validate_accounts
@@ -132,6 +140,7 @@ pub async fn create_file_persisted_accounts(
     num_payers: usize,
     payers_account_balance: u64,
     validate_accounts: bool,
+    transport: Transport,
 ) -> Result<(), Error> {
     let accounts = create_ephemeral_accounts(
         rpc_client,
@@ -139,12 +148,54 @@ pub async fn create_file_persisted_accounts(
         num_payers,
         payers_account_balance,
         validate_accounts,
+        transport,
     )
     .await?;
 
     write_accounts_file(accounts_file, accounts);
 
     Ok(())
+}
+
+/// Creates and persists accounts, owning any leader service needed for TPU delivery.
+pub async fn write_accounts(
+    rpc_client: Arc<RpcClient>,
+    websocket_url: String,
+    authority: Keypair,
+    options: WriteAccounts,
+    validate_accounts: bool,
+    cancel: CancellationToken,
+) -> Result<(), Error> {
+    options.warn_ignored_tpu_options();
+    let transport = match options.account_params.account_creation_transport {
+        AccountCreationTransport::Tpu => {
+            create_tpu_transport(
+                rpc_client.clone(),
+                websocket_url,
+                options
+                    .leader_tracker
+                    .unwrap_or(LeaderTracker::WsLeaderTracker),
+                options.bind.unwrap_or(SocketAddr::from(([0, 0, 0, 0], 0))),
+                options.staked_identity_file,
+                2,
+                16,
+                cancel,
+            )
+            .await?
+        }
+        AccountCreationTransport::Rpc => Transport::Rpc,
+    };
+
+    create_file_persisted_accounts(
+        rpc_client,
+        authority,
+        options.accounts_file,
+        options.account_params.num_payers,
+        options.account_params.payer_account_balance,
+        validate_accounts,
+        transport,
+    )
+    .await
 }
 
 async fn validate_payers(
@@ -222,7 +273,98 @@ impl From<&Keypair> for KeypairRaw {
 
 #[cfg(test)]
 mod tests {
-    use {super::*, solana_signer::Signer};
+    use {
+        super::*, solana_rpc_client_api::request::RpcRequest, solana_signer::Signer,
+        std::collections::HashMap,
+    };
+
+    async fn cancelled_transport() -> Transport {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        create_tpu_transport(
+            Arc::new(RpcClient::new_mock("fails".to_string())),
+            "ws://127.0.0.1:8900".to_string(),
+            LeaderTracker::PinnedLeaderTracker {
+                address: "127.0.0.1:9".parse().unwrap(),
+            },
+            "127.0.0.1:0".parse().unwrap(),
+            None,
+            1,
+            1,
+            cancel,
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_cancelled_tpu_creation_does_not_write_accounts_file() {
+        let rpc_client = Arc::new(RpcClient::new_mock("fails".to_string()));
+        let authority = Keypair::new();
+        let accounts_file = std::env::temp_dir().join(format!(
+            "cancelled-tpu-accounts-{}.json",
+            authority.pubkey()
+        ));
+        let result = create_file_persisted_accounts(
+            rpc_client,
+            authority,
+            accounts_file.clone(),
+            2,
+            1,
+            true,
+            cancelled_transport().await,
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(Error::AccountsCreatorError(
+                AccountsCreatorError::CreateAccountFailure
+            ))
+        ));
+        assert!(!accounts_file.exists());
+    }
+
+    #[tokio::test]
+    async fn test_rpc_write_ignores_tpu_identity_and_leader_tracker() {
+        let socket =
+            solana_net_utils::sockets::bind_to(std::net::Ipv4Addr::LOCALHOST.into(), 0).unwrap();
+        let address = socket.local_addr().unwrap();
+        let authority = Keypair::new();
+        let path = std::env::temp_dir().join(format!("rpc-accounts-{}.json", authority.pubkey()));
+        let mocks = HashMap::from([(
+            RpcRequest::GetBalance,
+            serde_json::json!({"context": {"slot": 1}, "value": 1_000_000_000}),
+        )]);
+        let rpc = Arc::new(RpcClient::new_mock_with_mocks(
+            "succeeds".to_string(),
+            mocks,
+        ));
+        write_accounts(
+            rpc,
+            "not-a-websocket-url".to_string(),
+            authority,
+            WriteAccounts {
+                accounts_file: path.clone(),
+                account_params: crate::cli::AccountParams {
+                    num_payers: 2,
+                    payer_account_balance: 1,
+                    account_creation_transport: AccountCreationTransport::Rpc,
+                },
+                bind: Some(address),
+                staked_identity_file: Some(path.with_extension("missing-identity")),
+                leader_tracker: Some(LeaderTracker::CustomLeaderTracker {
+                    bind_address: address,
+                }),
+            },
+            true,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_accounts_file(path.clone()).payers.len(), 2);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn test_deserialize_full_accounts_file() {

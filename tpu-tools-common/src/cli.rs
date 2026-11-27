@@ -4,7 +4,8 @@
 //! consistent account, URL, duration, and leader-tracking options.
 
 use {
-    clap::{Args, Subcommand},
+    clap::{Args, Subcommand, ValueEnum},
+    log::warn,
     solana_clap_v3_utils::{
         input_parsers::parse_url_or_moniker, input_validators::normalize_to_url_if_moniker,
     },
@@ -47,6 +48,13 @@ pub enum LeaderTracker {
     CustomLeaderTracker { bind_address: SocketAddr },
 }
 
+/// Account-creation transport selected from the command line.
+#[derive(ValueEnum, Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AccountCreationTransport {
+    Tpu,
+    Rpc,
+}
+
 /// Common payer account creation parameters.
 #[derive(Args, Copy, Clone, Debug, PartialEq, Eq)]
 #[clap(rename_all = "kebab-case")]
@@ -66,6 +74,15 @@ pub struct AccountParams {
                 used to fund creation of other accounts and for transactions.\n"
     )]
     pub payer_account_balance: u64,
+
+    #[clap(
+        long,
+        value_enum,
+        default_value = "tpu",
+        help = "Transport for funding payer accounts. TPU uses direct delivery without RPC \
+                fallback."
+    )]
+    pub account_creation_transport: AccountCreationTransport,
 }
 
 /// Parameters for creating and writing payer accounts to a file.
@@ -77,6 +94,38 @@ pub struct WriteAccounts {
 
     #[clap(flatten)]
     pub account_params: AccountParams,
+
+    #[clap(
+        long,
+        help = "TPU bind address (defaults to 0.0.0.0:0). Ignored with rpc."
+    )]
+    pub bind: Option<SocketAddr>,
+
+    #[clap(
+        long,
+        help = "Validator identity file for staked TPU connections. Ignored with rpc."
+    )]
+    pub staked_identity_file: Option<PathBuf>,
+
+    /// TPU leader tracker (defaults to ws-leader-tracker). Ignored with rpc.
+    #[clap(subcommand)]
+    pub leader_tracker: Option<LeaderTracker>,
+}
+
+impl WriteAccounts {
+    /// Warns when explicitly supplied TPU options are ignored by RPC creation.
+    pub fn warn_ignored_tpu_options(&self) {
+        if self.account_params.account_creation_transport == AccountCreationTransport::Rpc
+            && (self.bind.is_some()
+                || self.staked_identity_file.is_some()
+                || self.leader_tracker.is_some())
+        {
+            warn!(
+                "write-accounts TPU bind, stake identity, and leader-tracker options are ignored \
+                 with --account-creation-transport rpc"
+            );
+        }
+    }
 }
 
 /// Parameters for reading payer accounts from a file.
@@ -146,7 +195,7 @@ pub fn parse_duration_ms(s: &str) -> Result<Duration, &'static str> {
 }
 
 /// Parses strings like "1SOL", "0.5SOL", "1000000000LAMPORTS" into lamports.
-fn parse_balance(s: &str) -> Result<u64, String> {
+pub fn parse_balance(s: &str) -> Result<u64, String> {
     let s = s.trim().to_uppercase();
 
     if let Some(sol_value) = s.strip_suffix("SOL") {

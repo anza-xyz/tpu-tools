@@ -1,12 +1,16 @@
-//! RPC-backed payer account creation for TPU tools.
+//! Payer account creation for TPU tools.
 //!
 //! This module creates funded payer accounts that transaction generators can
-//! rotate through to avoid introducing unnecessary account contention.
+//! rotate through to avoid introducing unnecessary account contention, using
+//! RPC or direct TPU submission.
 #![allow(clippy::arithmetic_side_effects)]
 use {
     crate::{
         accounts_file::{AccountsFile, write_accounts_file},
         blockhash_updater::BlockhashUpdater,
+        cli::LeaderTracker,
+        leader_updater::{self, LEADER_TPU_CACHE_CONFIG, create_leader_updater},
+        tpu_accounts_creator,
     },
     chrono::prelude::Utc,
     futures::future::join_all,
@@ -20,26 +24,126 @@ use {
         client_error::Error as ClientError,
         response::transaction::{Transaction, versioned::VersionedTransaction},
     },
-    solana_signer::Signer,
+    solana_signer::{EncodableKey, Signer},
     solana_system_interface::instruction as system_instruction,
-    std::{path::PathBuf, sync::Arc},
+    solana_tpu_client_next::{client_builder::ClientBuilderError, leader_updater::LeaderUpdater},
+    std::{net::SocketAddr, path::PathBuf, sync::Arc},
     thiserror::Error,
     tokio::{
         sync::watch,
         time::{Duration, sleep},
     },
+    tokio_util::sync::CancellationToken,
 };
 
 /// How many transactions send concurrently.
 const MAX_RPC_SEND_TX_BATCH: usize = 64;
 /// Maximum number of accounts that can be funded in one legacy transaction.
-const MAX_CREATE_ACC_IX_PER_TX: usize = 21;
+pub(crate) const MAX_CREATE_ACC_IX_PER_TX: usize = 21;
 /// Used to sleep between accounts creation to avoid getting 429s from RPC.
 const ACCOUNT_CREATION_SLEEP_INTERVAL: Duration = Duration::from_millis(150);
 /// Max number of unsuccessful create accounts attempts.
 /// The total time waiting for successful account creation is
 /// `MAX_CONTINUOUS_FAILED_ATTEMPTS*ACCOUNT_CREATION_SLEEP_INTERVAL`
 const MAX_CONTINUOUS_FAILED_ATTEMPTS: usize = 100;
+
+struct AccountCreationTransaction {
+    transaction: VersionedTransaction,
+    new_accounts: Vec<Keypair>,
+}
+
+/// Transport used to submit account-creation transactions.
+pub enum Transport {
+    /// Submit and confirm transactions through RPC.
+    Rpc,
+
+    /// Submit transactions directly to the TPU.
+    Tpu(Box<TpuTransport>),
+}
+
+/// TPU client settings and a caller-owned leader updater handle.
+pub struct TpuTransport {
+    pub leader_updater: Box<dyn LeaderUpdater>,
+    pub bind: SocketAddr,
+    pub stake_identity: Option<Keypair>,
+    pub leader_send_fanout: usize,
+    pub max_connections: usize,
+    pub config: TpuAccountCreationConfig,
+    pub cancel: CancellationToken,
+}
+
+pub async fn create_tpu_transport(
+    rpc_client: Arc<RpcClient>,
+    websocket_url: String,
+    leader_tracker: LeaderTracker,
+    bind: SocketAddr,
+    staked_identity_file: Option<PathBuf>,
+    leader_send_fanout: usize,
+    max_connections: usize,
+    cancel: CancellationToken,
+) -> Result<Transport, Error> {
+    let stake_identity = staked_identity_file
+        .map(|path| Keypair::read_from_file(&path).map_err(|_| Error::KeypairRead(path)))
+        .transpose()?;
+    let leader_updater = create_leader_updater(
+        rpc_client,
+        leader_tracker,
+        LEADER_TPU_CACHE_CONFIG,
+        websocket_url,
+        cancel.child_token(),
+    )
+    .await?
+    .create_updater()
+    .await?;
+    Ok(Transport::Tpu(Box::new(TpuTransport {
+        leader_updater,
+        bind,
+        stake_identity,
+        leader_send_fanout,
+        max_connections,
+        config: TpuAccountCreationConfig::default(),
+        cancel,
+    })))
+}
+
+/// Account-creation timing for Alpenglow clusters with 200 ms slots.
+#[derive(Clone, Debug)]
+pub struct TpuAccountCreationConfig {
+    pub max_in_flight_transactions: usize,
+    pub status_poll_interval: Duration,
+    pub tpu_resend_margin: Duration,
+    pub expiry_check_interval: Duration,
+    pub blockhash_refresh_interval: Duration,
+    pub stall_timeout: Duration,
+}
+
+impl Default for TpuAccountCreationConfig {
+    fn default() -> Self {
+        Self {
+            max_in_flight_transactions: 256,
+            status_poll_interval: Duration::from_millis(200),
+            tpu_resend_margin: Duration::from_millis(400),
+            expiry_check_interval: Duration::from_secs(2),
+            blockhash_refresh_interval: Duration::from_secs(2),
+            stall_timeout: Duration::from_secs(60),
+        }
+    }
+}
+
+impl TpuAccountCreationConfig {
+    pub fn resend_interval(&self, leader_send_fanout: usize) -> Duration {
+        Duration::from_millis(800)
+            .saturating_mul(u32::try_from(leader_send_fanout.max(1)).unwrap_or(u32::MAX))
+            .saturating_add(self.tpu_resend_margin)
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if self.max_in_flight_transactions == 0 || self.status_poll_interval.is_zero() {
+            return Err(Error::InvalidTpuConfig);
+        }
+        Ok(())
+    }
+}
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -54,14 +158,34 @@ pub enum Error {
     /// Account creation did not produce the requested number of payer accounts.
     #[error("Failed to create account")]
     CreateAccountFailure,
+
+    #[error(transparent)]
+    TpuClientBuilder(#[from] ClientBuilderError),
+
+    #[error("Failed to bind TPU socket: {0}")]
+    Bind(std::io::Error),
+
+    #[error("Failed to read keypair file: {0}")]
+    KeypairRead(PathBuf),
+
+    #[error(transparent)]
+    LeaderUpdater(#[from] leader_updater::Error),
+
+    #[error("TPU in-flight capacity and status poll interval must be nonzero")]
+    InvalidTpuConfig,
 }
 
-/// Creates funded payer accounts through a Solana RPC endpoint.
+/// Creates funded payer accounts using the selected transaction transport.
 ///
 /// The creator checks that the authority has enough lamports to fund the
 /// requested accounts, requests an airdrop when needed, then sends batched
-/// transfer transactions to fresh payer addresses.
+/// transfer transactions to fresh payer addresses using the selected transport.
 pub struct AccountsCreator {
+    funding: AccountFunding,
+    transport: Transport,
+}
+
+struct AccountFunding {
     rpc_client: Arc<RpcClient>,
     authority: Keypair,
     num_payers: usize,
@@ -72,18 +196,22 @@ impl AccountsCreator {
     /// Creates a new account creator.
     ///
     /// `initial_account_balance_lamports` is the target balance for each created
-    /// payer account.
+    /// payer account. `transport` selects how funding transactions are submitted.
     pub fn new(
         rpc_client: Arc<RpcClient>,
         authority: Keypair,
         num_payers: usize,
         initial_account_balance_lamports: u64,
+        transport: Transport,
     ) -> Self {
         Self {
-            rpc_client,
-            authority,
-            num_payers,
-            initial_account_balance_lamports,
+            funding: AccountFunding {
+                rpc_client,
+                authority,
+                num_payers,
+                initial_account_balance_lamports,
+            },
+            transport,
         }
     }
 
@@ -92,7 +220,31 @@ impl AccountsCreator {
     /// On partial failure, created accounts are written to an
     /// `accounts-dump-*.json` file in the current directory before returning an
     /// error.
-    pub async fn create(&self) -> Result<AccountsFile, Error> {
+    pub async fn create(self) -> Result<AccountsFile, Error> {
+        let Self { funding, transport } = self;
+        match transport {
+            Transport::Rpc => funding.create_with_rpc().await,
+            Transport::Tpu(transport) => {
+                transport.config.validate()?;
+                if transport.cancel.is_cancelled() {
+                    return Err(Error::CreateAccountFailure);
+                }
+                funding.ensure_authority_balance().await?;
+                tpu_accounts_creator::create(
+                    funding.rpc_client,
+                    funding.authority,
+                    funding.num_payers,
+                    funding.initial_account_balance_lamports,
+                    *transport,
+                )
+                .await
+            }
+        }
+    }
+}
+
+impl AccountFunding {
+    async fn create_with_rpc(&self) -> Result<AccountsFile, Error> {
         self.ensure_authority_balance().await?;
         let payers = self.create_payers().await;
 
@@ -137,7 +289,7 @@ impl AccountsCreator {
             .await?;
 
         rpc_client
-            .confirm_transaction_with_commitment(&sig, CommitmentConfig::finalized())
+            .poll_for_signature_with_commitment(&sig, CommitmentConfig::finalized())
             .await?;
 
         let actual_balance = rpc_client.get_balance(&authority_pubkey).await?;
@@ -194,7 +346,7 @@ fn create_transaction_batch(
     blockhash: Hash,
     current_batch_size: usize,
     balance_lamports: u64,
-) -> Vec<(VersionedTransaction, Vec<Keypair>)> {
+) -> Vec<AccountCreationTransaction> {
     let mut authorities_iter = authorities.iter().cycle();
     let mut ix_batch = Vec::new();
     let mut remaining = current_batch_size;
@@ -207,58 +359,60 @@ fn create_transaction_batch(
     ix_batch
         .iter()
         .map(|ix_batch_size| {
-            let (txn, new_accounts): (VersionedTransaction, Vec<Keypair>) = {
-                let mut ixs = Vec::new();
-                let mut new_payers = Vec::new();
-                let authority = authorities_iter
-                    .next()
-                    .expect("Authorities slice should not be empty because it is cyclical.");
-                for _ in 0..*ix_batch_size {
-                    let new_account = Keypair::new();
-                    let instruction = system_instruction::transfer(
-                        &authority.pubkey(),
-                        &new_account.pubkey(),
-                        balance_lamports,
-                    );
+            let mut ixs = Vec::new();
+            let mut new_accounts = Vec::new();
+            let authority = authorities_iter
+                .next()
+                .expect("Authorities slice should not be empty because it is cyclical.");
+            for _ in 0..*ix_batch_size {
+                let new_account = Keypair::new();
+                let instruction = system_instruction::transfer(
+                    &authority.pubkey(),
+                    &new_account.pubkey(),
+                    balance_lamports,
+                );
 
-                    ixs.push(instruction);
-                    new_payers.push(new_account);
-                }
+                ixs.push(instruction);
+                new_accounts.push(new_account);
+            }
 
-                (
-                    Transaction::new_signed_with_payer(
-                        &ixs,
-                        Some(&authority.pubkey()),
-                        &[authority],
-                        blockhash,
-                    )
-                    .into(),
-                    new_payers,
-                )
-            };
+            let transaction = Transaction::new_signed_with_payer(
+                &ixs,
+                Some(&authority.pubkey()),
+                &[authority],
+                blockhash,
+            )
+            .into();
 
-            (txn, new_accounts)
+            AccountCreationTransaction {
+                transaction,
+                new_accounts,
+            }
         })
         .collect()
 }
 
 async fn send_transaction_batch(
     rpc_client: &Arc<RpcClient>,
-    transaction_batch: Vec<(VersionedTransaction, Vec<Keypair>)>,
+    transaction_batch: Vec<AccountCreationTransaction>,
 ) -> Vec<Keypair> {
     // send txs concurrently to RPC with confirmation
     let futures = transaction_batch
         .into_iter()
-        .map(|(tx, account_keypairs)| async move {
+        .map(|account_creation_transaction| async move {
+            let AccountCreationTransaction {
+                transaction,
+                new_accounts,
+            } = account_creation_transaction;
             (
-                rpc_client.send_and_confirm_transaction(&tx).await,
-                account_keypairs,
+                rpc_client.send_and_confirm_transaction(&transaction).await,
+                new_accounts,
             )
         });
     let results = join_all(futures).await;
     results
         .into_iter()
-        .filter_map(|(result, account_keypairs)| result.ok().map(|_| account_keypairs))
+        .filter_map(|(result, new_accounts)| result.ok().map(|_| new_accounts))
         .flatten()
         .collect()
 }
@@ -490,8 +644,8 @@ mod tests {
         // these `VersionedTransaction` values.
         const SOLANA_TXN_MAX_BYTES: usize = 1232;
 
-        for (i, (tx, _new_accounts)) in txn.iter().enumerate() {
-            let txn_size = wincode::serialized_size(tx)
+        for (i, account_creation_transaction) in txn.iter().enumerate() {
+            let txn_size = wincode::serialized_size(&account_creation_transaction.transaction)
                 .expect("transaction should be wincode-serializable")
                 as usize;
             assert!(
@@ -500,7 +654,10 @@ mod tests {
                  {SOLANA_TXN_MAX_BYTES}"
             );
 
-            match rpc.simulate_transaction(tx).await {
+            match rpc
+                .simulate_transaction(&account_creation_transaction.transaction)
+                .await
+            {
                 Ok(result) => {
                     if let Some(err) = result.value.err {
                         error!(

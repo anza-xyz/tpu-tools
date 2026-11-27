@@ -177,7 +177,7 @@ pub async fn run_client(
     let blockhash = rpc_client
         .get_latest_blockhash()
         .await
-        .expect("Blockhash request should not fail.");
+        .map_err(solana_tpu_tools_common::accounts_creator::Error::from)?;
     let (blockhash_sender, blockhash_receiver) = watch::channel(blockhash);
     let blockhash_updater = BlockhashUpdater::new(rpc_client.clone(), blockhash_sender);
 
