@@ -18,13 +18,12 @@ use {
         connection_workers_scheduler::{
             BindTarget, ConnectionWorkersSchedulerConfig, Fanout, StakeIdentity,
         },
-        node_address_service::LeaderTpuCacheServiceConfig,
     },
     solana_tpu_tools_common::{
         accounts_file::AccountsFile,
         blockhash_updater::BlockhashUpdater,
         cli::LeaderTracker,
-        leader_updater::{LeaderUpdaterFactory, create_leader_updater},
+        leader_updater::{LEADER_TPU_CACHE_CONFIG, LeaderUpdaterFactory, create_leader_updater},
     },
     std::{fmt::Debug, num::NonZeroUsize, sync::Arc, time::Duration},
     tokio::{
@@ -66,6 +65,42 @@ pub async fn run_client(
     websocket_url: String,
     accounts: AccountsFile,
     transaction_params: TransactionParams,
+    execution_params: ExecutionParams,
+    stats_sender: Option<RunClientStatsSender>,
+    cancel: CancellationToken,
+) -> Result<(), BenchClientError> {
+    let leader_updater_factory = create_leader_updater(
+        rpc_client.clone(),
+        execution_params.leader_tracker.clone(),
+        LEADER_TPU_CACHE_CONFIG,
+        websocket_url,
+        cancel.child_token(),
+    )
+    .await?;
+    let result = run_client_inner(
+        rpc_client,
+        &leader_updater_factory,
+        accounts,
+        transaction_params,
+        execution_params,
+        stats_sender,
+        cancel,
+    )
+    .await;
+    let shutdown_result = leader_updater_factory.shutdown().await;
+    if let Err(err) = &shutdown_result {
+        error!("Leader updater shutdown failed: {err}");
+    }
+    result?;
+    shutdown_result?;
+    Ok(())
+}
+
+async fn run_client_inner(
+    rpc_client: Arc<RpcClient>,
+    leader_updater_factory: &LeaderUpdaterFactory,
+    accounts: AccountsFile,
+    transaction_params: TransactionParams,
     ExecutionParams {
         endpoint_configs,
         duration,
@@ -78,7 +113,7 @@ pub async fn run_client(
         send_fanout,
         compute_unit_price,
         priority_fee_params,
-        leader_tracker,
+        leader_tracker: _,
     }: ExecutionParams,
     stats_sender: Option<RunClientStatsSender>,
     cancel: CancellationToken,
@@ -177,7 +212,7 @@ pub async fn run_client(
     let blockhash = rpc_client
         .get_latest_blockhash()
         .await
-        .expect("Blockhash request should not fail.");
+        .map_err(solana_tpu_tools_common::accounts_creator::Error::from)?;
     let (blockhash_sender, blockhash_receiver) = watch::channel(blockhash);
     let blockhash_updater = BlockhashUpdater::new(rpc_client.clone(), blockhash_sender);
 
@@ -217,21 +252,8 @@ pub async fn run_client(
         cancel.child_token(),
     );
 
-    let leader_updater_config = LeaderTpuCacheServiceConfig {
-        lookahead_leaders: 4,
-        refresh_nodes_info_every: Duration::from_secs(30),
-        max_consecutive_failures: 5,
-    };
-    let leader_updater_factory = create_leader_updater(
-        rpc_client.clone(),
-        leader_tracker,
-        leader_updater_config,
-        websocket_url,
-        cancel.child_token(),
-    )
-    .await?;
     let (scheduler_handles, all_stats) = build_schedulers(
-        &leader_updater_factory,
+        leader_updater_factory,
         SchedulerConnectionParams {
             num_max_open_connections,
             worker_channel_size,
@@ -284,12 +306,7 @@ pub async fn run_client(
             result = scheduler_result;
         }
     }
-    let shutdown_result = leader_updater_factory.shutdown().await;
-    if let Err(err) = &shutdown_result {
-        error!("Leader updater shutdown failed: {err:?}");
-    }
     result?;
-    shutdown_result?;
     Ok(())
 }
 

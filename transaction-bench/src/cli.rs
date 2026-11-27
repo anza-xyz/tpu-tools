@@ -200,10 +200,10 @@ pub struct CliExecutionParams {
 
     #[clap(
         long,
-        default_value_t = 16,
+        default_value = "16",
         help = "Max number of connections to keep open."
     )]
-    pub num_max_open_connections: usize,
+    pub num_max_open_connections: NonZeroUsize,
 
     #[clap(
         long,
@@ -450,8 +450,118 @@ mod tests {
         super::*,
         clap::Parser,
         solana_native_token::LAMPORTS_PER_SOL,
+        solana_tpu_tools_common::cli::AccountCreationTransport,
         std::net::{IpAddr, Ipv4Addr},
     };
+
+    #[test]
+    fn test_account_creation_transport_selection() {
+        for transport in ["tpu", "rpc", "invalid"] {
+            let mut run_args = vec!["test", "-ul", "run"];
+            run_args.extend([
+                "--account-creation-transport",
+                transport,
+                "ws-leader-tracker",
+            ]);
+            let write_args = vec![
+                "test",
+                "-ul",
+                "write-accounts",
+                "--accounts-file",
+                "accounts.json",
+                "--account-creation-transport",
+                transport,
+            ];
+
+            for args in [run_args, write_args] {
+                let result = ClientCliParameters::try_parse_from(args);
+                let expected = match transport {
+                    "tpu" => AccountCreationTransport::Tpu,
+                    "rpc" => AccountCreationTransport::Rpc,
+                    _ => {
+                        assert!(result.is_err());
+                        continue;
+                    }
+                };
+                let account_params = match result.unwrap().command {
+                    Command::Run { account_params, .. } => account_params,
+                    Command::WriteAccounts(write_accounts) => write_accounts.account_params,
+                    _ => panic!("expected account-creation command"),
+                };
+                assert_eq!(account_params.account_creation_transport, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn test_write_accounts_tpu_options() {
+        let trackers = [
+            (
+                vec!["pinned-leader-tracker", "127.0.0.1:8009"],
+                LeaderTracker::PinnedLeaderTracker {
+                    address: "127.0.0.1:8009".parse().unwrap(),
+                },
+            ),
+            (vec!["ws-leader-tracker"], LeaderTracker::WsLeaderTracker),
+            (
+                vec![
+                    "yellowstone-leader-tracker",
+                    "http://localhost:10000",
+                    "token",
+                ],
+                LeaderTracker::YellowstoneLeaderTracker {
+                    url: "http://localhost:10000".to_string(),
+                    token: Some("token".to_string()),
+                },
+            ),
+            (
+                vec!["custom-leader-tracker", "127.0.0.1:9000"],
+                LeaderTracker::CustomLeaderTracker {
+                    bind_address: "127.0.0.1:9000".parse().unwrap(),
+                },
+            ),
+        ];
+        for (tracker_args, expected_tracker) in trackers {
+            let mut args = vec![
+                "test",
+                "-ul",
+                "write-accounts",
+                "--accounts-file",
+                "accounts.json",
+                "--bind",
+                "[::1]:0",
+                "--staked-identity-file",
+                "identity.json",
+            ];
+            args.extend(tracker_args);
+            let parameters = ClientCliParameters::try_parse_from(args).unwrap();
+            let Command::WriteAccounts(write_accounts) = parameters.command else {
+                panic!("expected write-accounts command");
+            };
+            assert_eq!(write_accounts.bind, Some("[::1]:0".parse().unwrap()));
+            assert_eq!(
+                write_accounts.staked_identity_file,
+                Some(PathBuf::from("identity.json"))
+            );
+            assert_eq!(write_accounts.leader_tracker, Some(expected_tracker));
+        }
+    }
+
+    #[test]
+    fn test_write_accounts_rejects_invalid_bind() {
+        assert!(
+            ClientCliParameters::try_parse_from([
+                "test",
+                "-ul",
+                "write-accounts",
+                "--accounts-file",
+                "accounts.json",
+                "--bind",
+                "invalid",
+            ])
+            .is_err()
+        );
+    }
 
     fn get_common_account_params() -> (Vec<&'static str>, AccountParams) {
         (
@@ -459,6 +569,7 @@ mod tests {
             AccountParams {
                 num_payers: 256,
                 payer_account_balance: LAMPORTS_PER_SOL,
+                account_creation_transport: AccountCreationTransport::Tpu,
             },
         )
     }
@@ -489,7 +600,7 @@ mod tests {
                 leader_tracker: LeaderTracker::PinnedLeaderTracker {
                     address: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 8009),
                 },
-                num_max_open_connections: 16,
+                num_max_open_connections: NonZeroUsize::new(16).unwrap(),
                 workers_pull_size: NonZeroUsize::new(8).unwrap(),
                 send_fanout: 2,
                 compute_unit_price: Some(1000),
@@ -818,6 +929,9 @@ mod tests {
             command: Command::WriteAccounts(WriteAccounts {
                 accounts_file: accounts_file_name.into(),
                 account_params,
+                bind: None,
+                staked_identity_file: None,
+                leader_tracker: None,
             }),
             authority: Some(PathBuf::from(&keypair_file_name)),
             validate_accounts: false,

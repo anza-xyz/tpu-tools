@@ -7,6 +7,84 @@ For testnet, the recommended workflow is to create payer accounts once with `wri
 reuse them with `read-accounts-run`. For private or local clusters, `run` can create ephemeral payer
 accounts and start the benchmark in one command.
 
+### Account creation transport
+
+`run` and `write-accounts` accept `--account-creation-transport <tpu|rpc>`,
+defaulting to `tpu`. TPU creation sends funding transactions directly to leaders,
+polls RPC for finalized status, and resends missing transactions. Expired
+transactions are re-signed for the same payer accounts. There is no RPC send
+fallback yet. Use `--account-creation-transport rpc` for the existing RPC funding
+behavior.
+
+This tool targets Alpenglow clusters only, with a fixed 200 ms block/slot time.
+During `run`, creation shares the benchmark's leader tracker,
+uses its bind IP with port 0, and reuses its fanout, connection limit, and stake
+identity (the first endpoint for transaction-bench).
+
+If creation stalls for 60 seconds without a newly finalized payer, or the TPU
+client closes, creation fails. API-level cancellation stops new work, waits for
+outstanding RPC operations, and shuts down gracefully. On failure or cancellation, finalized
+payers are saved to `accounts-dump-<timestamp>.json` and pending payers to
+`accounts-unconfirmed-<timestamp>.json`. Keep both files: pending transfers may
+still land. Expiry-based re-signing can occasionally fund a payer twice; the
+funds remain in that payer account.
+
+`write-accounts` also accepts `--bind` (defaults to `0.0.0.0:0`),
+`--staked-identity-file`, and an optional leader-tracker subcommand:
+`pinned-leader-tracker`, `ws-leader-tracker` (the default),
+`yellowstone-leader-tracker`, or `custom-leader-tracker`.
+RPC account creation needs no leader tracker and ignores these TPU options,
+logging a warning if any are explicitly supplied.
+
+### Testing TPU account creation locally
+
+Start the local validator yourself, then run the opt-in integration test:
+
+```shell
+export TPU_TEST_RPC_URL="${TPU_TEST_RPC_URL:-http://127.0.0.1:8899}"
+export TPU_TEST_ADDRESS="${TPU_TEST_ADDRESS:-}"
+export TPU_TEST_AUTHORITY="${TPU_TEST_AUTHORITY:-$PWD/funded-keypair.json}"
+export TPU_TEST_ACCOUNTS_FILE="${TPU_TEST_ACCOUNTS_FILE:-$PWD/new-tpu-test-accounts.json}"
+
+solana --url "$TPU_TEST_RPC_URL" --commitment finalized \
+  airdrop 1 "$(solana-keygen pubkey "$TPU_TEST_AUTHORITY")"
+cargo test -p solana-transaction-bench --test create_accounts_tpu -- --ignored
+```
+
+When `TPU_TEST_ADDRESS` is empty or unset, the test discovers the RPC node's
+advertised TPU QUIC address using `getIdentity` and `getClusterNodes`. Set it
+explicitly if the advertised address is not reachable from the test machine.
+The test logs the selected address and account-creation progress. The test creates
+22 payers, checks every balance, and retains their keypairs in the specified new
+file. It does not start a validator. RPC fallback testing belongs to stage C.
+
+When running this command directly, provide an existing authority keypair and a
+new output path. The setup requests a 1 SOL airdrop and waits for finalization,
+so the local validator must support airdrops and the Solana CLI must be installed.
+This leaves enough balance for the authority to remain rent-exempt after funding
+the 22 payers. The creator's automatic top-up currently budgets transfers and
+fees but does not reserve the authority's rent-exempt minimum; relying on that
+top-up alone can leave a nonzero balance below the minimum after batched funding.
+
+`scripts/check-transaction-bench-readme.sh` prepares missing authority and connection
+keypair files and executes this test as well as the benchmark examples. Generated
+files are retained in its printed artifact directory. Existing keypairs are reused,
+not overwritten. Set `TPU_TEST_ADDRESS` to override the discovered TPU QUIC address;
+`TPU_TEST_RPC_URL`, `TPU_TEST_AUTHORITY`, and `TPU_TEST_ACCOUNTS_FILE` can also be
+overridden. Relative test paths are resolved from the directory where the checker
+is invoked. Generated connection identities are unstaked; provide `VALIDATOR_IDENTITY`
+to use an existing staked identity. The checker does not start a validator, deploy
+the padding program, or configure Yellowstone. `HELP_ONLY=1` skips the integration
+test and checks benchmark help without contacting the validator.
+
+After setup, the checker continues through example failures and prints a final
+PASS/FAIL/SKIP summary by README heading and block number, including totals and
+failed-log paths. It also saves the summary as `summary.txt` in the artifact
+directory and exits nonzero if any example failed. Examples needing a missing
+accounts file or one whose creation failed are skipped. Counts are per shell
+block, not individual Rust tests; help-only passes check CLI parsing, not delivery.
+Build or global setup errors still stop the checker before examples run.
+
 ### Usage Examples
 
 #### Local Validator
@@ -24,6 +102,7 @@ args=(
   --authority "$validator_config_dir/faucet.json"
   --validate-accounts
   run
+  --account-creation-transport rpc
   --num-payers 256
   --payer-account-balance 1SOL
   --duration 30
@@ -47,6 +126,7 @@ create_accounts_args=(
   --authority "$FUNDER_KEYPAIR"
   --validate-accounts
   write-accounts
+  --account-creation-transport rpc
   --accounts-file accounts.json
   --num-payers 1024
   --payer-account-balance 1SOL
@@ -76,21 +156,6 @@ run_args=(
   ws-leader-tracker
 )
 solana-transaction-bench "${run_args[@]}"
-```
-
-To drain a saved accounts file after testing, use `delete-accounts`. The payer accounts are loaded
-from the same JSON format produced by `write-accounts`; `--authority` pays transaction fees, and
-`--recipient` receives the payer balances.
-
-```shell
-delete_accounts_args=(
-  -u "$URL"
-  --authority "$FUNDER_KEYPAIR"
-  delete-accounts
-  --accounts-file accounts.json
-  --recipient "$RECIPIENT_PUBKEY"
-)
-solana-transaction-bench "${delete_accounts_args[@]}"
 ```
 
 #### Multiple Staked Identities
@@ -182,10 +247,11 @@ reporting interval.
 Increase transaction size by adding more transfer instructions per transaction or by wrapping
 transfers with the SPL instruction padding program. When instruction padding is enabled, the padding
 program must exist on the target cluster; pass `--instruction-padding-program-id` if you are using a
-custom deployment. This example derives the local program id from
-`../solana/tmp/spl_instruction_padding.json`; set `INSTRUCTION_PADDING_PROGRAM_ID` or
-`INSTRUCTION_PADDING_KEYPAIR` to use a different deployment. The tool checks that program account
-before sending.
+custom deployment. Set `INSTRUCTION_PADDING_PROGRAM_ID` to an already deployed program.
+The README checker can also derive it from `INSTRUCTION_PADDING_KEYPAIR` (default:
+`../solana/tmp/spl_instruction_padding.json`). Without a configured deployment,
+this example sends four transfer instructions without padding and prints a notice.
+When padding is enabled, the tool checks that program account before sending.
 
 Note: multiple transfer instructions per transaction are supported without Transaction V1 by setting
 `--num-send-instructions-per-tx`. The `--use-txv1` flag in this example only switches generated
@@ -201,12 +267,16 @@ args=(
   --duration 30
   --num-send-instructions-per-tx 4
   --transfer-tx-cu-budget 12000
-  --instruction-padding-data-size 512
-  --instruction-padding-program-id "$instruction_padding_program_id"
   --use-txv1
   --send-fanout 2
-  ws-leader-tracker
 )
+padding_program_id="${INSTRUCTION_PADDING_PROGRAM_ID:-${instruction_padding_program_id:-}}"
+if [[ -n "$padding_program_id" ]]; then
+  args+=(--instruction-padding-data-size 512 --instruction-padding-program-id "$padding_program_id")
+else
+  echo "No padding program configured; running four transfers per transaction without padding."
+fi
+args+=(ws-leader-tracker)
 solana-transaction-bench "${args[@]}"
 ```
 
@@ -251,6 +321,12 @@ Use `yellowstone-leader-tracker` when you want to receive slot updates from a Ye
 endpoint instead of the RPC websocket. The Yellowstone URL is a gRPC endpoint, and the token is
 passed as the second positional argument.
 
+The README checker skips this optional example in execute mode by default because
+it requires a separately installed Yellowstone/Geyser plugin. Set `RUN_GRPC=1`
+to enable it, together with `YELLOWSTONE_GRPC_URL` and `YELLOWSTONE_GRPC_TOKEN`
+for your deployment. When enabled, failures are reported as FAIL, but remaining
+examples still run. Help-only mode always checks this example's CLI arguments.
+
 ```shell
 args=(
   -u "$URL"
@@ -263,4 +339,22 @@ args=(
   yellowstone-leader-tracker "$YELLOWSTONE_GRPC_URL" "$YELLOWSTONE_GRPC_TOKEN"
 )
 solana-transaction-bench "${args[@]}"
+```
+
+#### Clean Up After All Examples
+
+Only after finishing all benchmarks, use `delete-accounts` to drain the saved payers.
+Later `read-accounts-run` commands cannot use these payers until they are funded again.
+The payer accounts are loaded from the same JSON format produced by `write-accounts`;
+`--authority` pays transaction fees, and `--recipient` receives the payer balances.
+
+```shell
+delete_accounts_args=(
+  -u "$URL"
+  --authority "$FUNDER_KEYPAIR"
+  delete-accounts
+  --accounts-file accounts.json
+  --recipient "$RECIPIENT_PUBKEY"
+)
+solana-transaction-bench "${delete_accounts_args[@]}"
 ```

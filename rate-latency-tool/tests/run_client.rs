@@ -8,7 +8,7 @@ use {
     solana_net_utils::SocketAddrSpace,
     solana_pubsub_client::pubsub_client::PubsubClient,
     solana_rate_latency_tool::{
-        cli::{ExecutionParams, TxAnalysisParams},
+        cli::{AccountParams, ExecutionParams, TxAnalysisParams},
         run_client::run_client,
     },
     solana_rent::Rent,
@@ -25,12 +25,14 @@ use {
     solana_test_validator::TestValidatorGenesis,
     solana_tpu_client_next::SendTransactionStats,
     solana_tpu_tools_common::{
+        accounts_creator::Transport,
         accounts_file::create_ephemeral_accounts,
-        cli::{AccountParams, LeaderTracker},
+        cli::LeaderTracker,
     },
     spl_memo_interface::v3::id as spl_memo_id,
     std::{
         net::{IpAddr, Ipv4Addr, SocketAddr},
+        num::NonZeroUsize,
         sync::Arc,
         time::{Duration, Instant},
     },
@@ -114,6 +116,7 @@ fn test_transactions_sending() {
             account_params.num_payers,
             account_params.payer_account_balance,
             true,
+            Transport::Rpc,
         )
         .await?;
         run_client(
@@ -124,7 +127,7 @@ fn test_transactions_sending() {
                 staked_identity_file: None,
                 bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 0),
                 duration: Some(Duration::from_secs(2)),
-                num_max_open_connections: 1,
+                num_max_open_connections: NonZeroUsize::new(1).unwrap(),
                 send_fanout: 1,
                 send_interval: Duration::from_millis(50),
                 compute_unit_price: Some(100),
