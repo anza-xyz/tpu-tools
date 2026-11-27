@@ -11,8 +11,11 @@ use {
     solana_rpc_client::nonblocking::rpc_client::RpcClient,
     solana_signer::{EncodableKey, Signer},
     solana_tpu_client_next::SendTransactionStats,
-    solana_tpu_tools_common::accounts_file::{
-        create_ephemeral_accounts, create_file_persisted_accounts, read_accounts_file,
+    solana_tpu_tools_common::{
+        accounts_creator::Transport,
+        accounts_file::{
+            create_ephemeral_accounts, create_file_persisted_accounts, read_accounts_file,
+        },
     },
     std::{sync::Arc, time::Duration},
     tokio_util::sync::CancellationToken,
@@ -68,6 +71,7 @@ async fn run(parameters: ClientCliParameters) -> Result<(), RateLatencyToolError
                 account_params.num_payers,
                 account_params.payer_account_balance,
                 parameters.validate_accounts,
+                Transport::Rpc,
             )
             .await?;
             let stats = Arc::new(SendTransactionStats::default());
@@ -112,6 +116,7 @@ async fn run(parameters: ClientCliParameters) -> Result<(), RateLatencyToolError
                 write_accounts.account_params.num_payers,
                 write_accounts.account_params.payer_account_balance,
                 parameters.validate_accounts,
+                Transport::Rpc,
             )
             .await?;
         }

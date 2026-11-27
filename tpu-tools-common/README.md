@@ -12,7 +12,7 @@ needs the same account setup or leader-tracking behavior.
 
 - `accounts_file`: read and write payer account files, create ephemeral payer
   accounts, and create file-persisted payer accounts.
-- `accounts_creator`: RPC-backed payer account creation with balance checks,
+- `accounts_creator`: RPC or TPU payer account creation with balance checks,
   airdrop support, batching, and partial-result persistence on failure.
 - `cli`: shared Clap argument structs and parsers for account options, account
   files, URLs, durations, balances, and leader tracker selection.
@@ -43,9 +43,10 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
     let rpc_client = Arc::new(RpcClient::new("http://127.0.0.1:8899".to_string()));
     let cancel = CancellationToken::new();
 
-    let initial_blockhash = rpc_client.get_latest_blockhash().await?;
+    let commitment = rpc_client.commitment();
+    let initial_blockhash = rpc_client.get_latest_blockhash_with_commitment(commitment).await?;
     let (blockhash_sender, blockhash_receiver) = watch::channel(initial_blockhash);
-    tokio::spawn(BlockhashUpdater::new(rpc_client.clone(), blockhash_sender).run());
+    tokio::spawn(BlockhashUpdater::new(rpc_client.clone(), commitment, blockhash_sender).run());
 
     let leader_tracker = LeaderTracker::PinnedLeaderTracker {
         address: "127.0.0.1:8004".parse::<SocketAddr>()?,
@@ -66,7 +67,7 @@ async fn example() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     let mut leader_updater = leader_updater_factory.create_updater().await?;
 
-    let _current_blockhash = *blockhash_receiver.borrow();
+    let (_current_blockhash, _) = *blockhash_receiver.borrow();
     let mut next_leaders = Vec::new();
     leader_updater.next_leaders(1, &mut next_leaders);
     leader_updater_factory.shutdown().await?;

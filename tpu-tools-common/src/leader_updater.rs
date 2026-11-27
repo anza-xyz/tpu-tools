@@ -25,9 +25,16 @@ use {
             Error as WebsocketNodeAddressServiceError, WebsocketNodeAddressService,
         },
     },
-    std::{net::SocketAddr, sync::Arc},
+    std::{net::SocketAddr, sync::Arc, time::Duration},
     thiserror::Error,
     tokio_util::sync::CancellationToken,
+};
+
+/// Shared leader cache settings for account creation and benchmark clients.
+pub const LEADER_TPU_CACHE_CONFIG: LeaderTpuCacheServiceConfig = LeaderTpuCacheServiceConfig {
+    lookahead_leaders: 4,
+    refresh_nodes_info_every: Duration::from_secs(30),
+    max_consecutive_failures: 5,
 };
 
 /// Provides the current slot estimate alongside upcoming leader addresses.

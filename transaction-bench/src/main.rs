@@ -7,12 +7,12 @@ use {
     solana_rpc_client::nonblocking::rpc_client::RpcClient,
     solana_signer::{EncodableKey, Signer},
     solana_tpu_tools_common::{
+        accounts_creator::{Transport, create_tpu_transport},
         accounts_deleter::delete_file_persisted_accounts,
         accounts_file::{
-            AccountsFile, create_ephemeral_accounts, create_file_persisted_accounts,
-            read_accounts_file,
+            AccountsFile, create_ephemeral_accounts, read_accounts_file, write_accounts,
         },
-        cli::{LeaderTracker, parse_recipient},
+        cli::{AccountCreationTransport, AccountParams, LeaderTracker, parse_recipient},
     },
     solana_transaction_bench::{
         cli::{
@@ -51,6 +51,7 @@ fn main() {
 
 #[tokio::main]
 async fn run(parameters: ClientCliParameters) -> Result<(), BenchClientError> {
+    let cancel = CancellationToken::new();
     validate_mock_rpc_usage(&parameters)?;
 
     let authority_provided = parameters.authority.is_some();
@@ -81,26 +82,19 @@ async fn run(parameters: ClientCliParameters) -> Result<(), BenchClientError> {
             account_params,
             execution_params,
         } => {
-            let accounts = if parameters.mock_rpc {
-                info!(
-                    "Skipping payer account creation because --mock-rpc is enabled; generating \
-                     local ephemeral payers instead."
-                );
-                create_mock_accounts(account_params.num_payers)
-            } else {
-                create_ephemeral_accounts(
-                    rpc_client.clone(),
-                    authority,
-                    account_params.num_payers,
-                    account_params.payer_account_balance,
-                    parameters.validate_accounts,
-                )
-                .await?
-            };
-
             let execution_params = resolve_cli_execution_params(execution_params);
+            let accounts = create_run_accounts(
+                rpc_client.clone(),
+                websocket_url.clone(),
+                authority,
+                account_params,
+                &execution_params,
+                parameters.mock_rpc,
+                parameters.validate_accounts,
+                cancel.clone(),
+            )
+            .await?;
 
-            let cancel = CancellationToken::new();
             let (stats_sender, stats_receiver) = oneshot::channel();
             let metrics_task = spawn_metrics_reporter(stats_receiver, cancel.clone());
             let result = run_client(
@@ -123,7 +117,6 @@ async fn run(parameters: ClientCliParameters) -> Result<(), BenchClientError> {
             let execution_params = resolve_cli_execution_params(execution_params);
 
             let accounts = read_accounts_file(read_accounts.accounts_file.clone());
-            let cancel = CancellationToken::new();
             let (stats_sender, stats_receiver) = oneshot::channel();
             let metrics_task = spawn_metrics_reporter(stats_receiver, cancel.clone());
             let result = run_client(
@@ -138,14 +131,14 @@ async fn run(parameters: ClientCliParameters) -> Result<(), BenchClientError> {
             .await;
             finish_client_run(result, cancel, metrics_task).await?;
         }
-        Command::WriteAccounts(write_accounts) => {
-            create_file_persisted_accounts(
-                rpc_client.clone(),
+        Command::WriteAccounts(options) => {
+            write_accounts(
+                rpc_client,
+                websocket_url,
                 authority,
-                write_accounts.accounts_file,
-                write_accounts.account_params.num_payers,
-                write_accounts.account_params.payer_account_balance,
+                options,
                 parameters.validate_accounts,
+                cancel,
             )
             .await?;
         }
@@ -169,6 +162,58 @@ async fn run(parameters: ClientCliParameters) -> Result<(), BenchClientError> {
     }
 
     Ok(())
+}
+
+async fn create_run_accounts(
+    rpc_client: Arc<RpcClient>,
+    websocket_url: String,
+    authority: Keypair,
+    account_params: AccountParams,
+    execution_params: &ExecutionParams,
+    mock_rpc: bool,
+    validate_accounts: bool,
+    cancel: CancellationToken,
+) -> Result<AccountsFile, BenchClientError> {
+    if mock_rpc {
+        info!(
+            "Skipping payer account creation because --mock-rpc is enabled; generating local \
+             ephemeral payers instead."
+        );
+        return Ok(create_mock_accounts(account_params.num_payers));
+    }
+    let transport = match account_params.account_creation_transport {
+        AccountCreationTransport::Tpu => {
+            let endpoint = execution_params
+                .endpoint_configs
+                .first()
+                .expect("resolved endpoints are nonempty");
+            let mut bind = endpoint.bind;
+            bind.set_port(0);
+
+            create_tpu_transport(
+                rpc_client.clone(),
+                websocket_url,
+                execution_params.leader_tracker.clone(),
+                bind,
+                endpoint.staked_identity_file.clone(),
+                1,
+                execution_params.num_max_open_connections,
+                cancel,
+            )
+            .await?
+        }
+        AccountCreationTransport::Rpc => Transport::Rpc,
+    };
+    create_ephemeral_accounts(
+        rpc_client.clone(),
+        authority,
+        account_params.num_payers,
+        account_params.payer_account_balance,
+        validate_accounts,
+        transport,
+    )
+    .await
+    .map_err(BenchClientError::from)
 }
 
 fn validate_mock_rpc_usage(parameters: &ClientCliParameters) -> Result<(), BenchClientError> {
@@ -333,7 +378,7 @@ fn resolve_cli_execution_params(
         target_tps: target_tps.map(NonZeroU64::get),
         initial_congestion_window: initial_congestion_window.map(NonZeroU64::get),
         drain_seconds,
-        num_max_open_connections,
+        num_max_open_connections: num_max_open_connections.get(),
         workers_pull_size: workers_pull_size.get(),
         send_fanout,
         compute_unit_price,
@@ -372,7 +417,9 @@ mod tests {
     use {
         super::*,
         solana_commitment_config::CommitmentConfig,
-        solana_tpu_tools_common::cli::{AccountParams, DeleteAccounts, WriteAccounts},
+        solana_tpu_tools_common::cli::{
+            AccountCreationTransport, AccountParams, DeleteAccounts, WriteAccounts,
+        },
         solana_transaction_bench::cli::{
             CliExecutionParams, InstructionPaddingParams, PriorityFeeParams,
             SimpleTransferTxParams, TransactionParams,
@@ -394,6 +441,7 @@ mod tests {
                 account_params: AccountParams {
                     num_payers: 4,
                     payer_account_balance: 1_000,
+                    account_creation_transport: AccountCreationTransport::Rpc,
                 },
                 execution_params: CliExecutionParams {
                     staked_identity_files: vec![],
@@ -404,7 +452,7 @@ mod tests {
                     target_tps: None,
                     initial_congestion_window: None,
                     drain_seconds: 0,
-                    num_max_open_connections: 1,
+                    num_max_open_connections: NonZeroUsize::new(1).unwrap(),
                     workers_pull_size: NonZeroUsize::new(1).unwrap(),
                     send_fanout: 1,
                     compute_unit_price: None,
@@ -456,7 +504,11 @@ mod tests {
                 account_params: AccountParams {
                     num_payers: 4,
                     payer_account_balance: 1_000,
+                    account_creation_transport: AccountCreationTransport::Rpc,
                 },
+                bind: None,
+                staked_identity_file: None,
+                leader_tracker: None,
             }),
         };
 
