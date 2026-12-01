@@ -162,7 +162,10 @@ impl AccountsCreator {
         let blockhash = self.rpc_client.get_latest_blockhash().await?;
         let mut tx = Transaction::new_with_payer(&instructions, Some(&payer_pubkey));
         tx.message.recent_blockhash = blockhash;
-        let fee = self.rpc_client.get_fee_for_message(&tx.message).await?;
+        let fee = self
+            .rpc_client
+            .get_fee_for_versioned_message(&VersionedTransaction::from(tx).message)
+            .await?;
         Ok(fee)
     }
 

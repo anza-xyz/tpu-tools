@@ -156,6 +156,7 @@ fn build_request() -> SubscribeRequest {
         accounts_data_slice: vec![],
         ping: None,
         from_slot: None,
+        block_footer: HashMap::new(),
     }
 }
 
@@ -228,5 +229,28 @@ pub(crate) fn create_client_config(
         x_token: yellowstone_token.map(|token| token.to_string()),
         max_decoding_message_size: 16 * 1024 * 1024,
         timeout: Duration::from_secs(30), // 30 seconds
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subscribes_only_to_processed_slot_updates() {
+        assert_eq!(
+            build_request(),
+            SubscribeRequest {
+                slots: HashMap::from([(
+                    "client".to_string(),
+                    SubscribeRequestFilterSlots {
+                        filter_by_commitment: None,
+                        interslot_updates: Some(true),
+                    },
+                )]),
+                commitment: Some(CommitmentLevel::Processed as i32),
+                ..Default::default()
+            }
+        );
     }
 }

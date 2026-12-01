@@ -30,7 +30,7 @@ jobs:
     if: github.event.pull_request.base.repo.full_name == 'anza-xyz/tpu-tools' && !github.event.pull_request.draft
     name: check and test
     timeout-minutes: 60
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -58,24 +58,24 @@ jobs:
         shell: bash
         run: |
           rustup show active-toolchain || rustup toolchain install
-          rustup toolchain install nightly-2026-07-03 --profile minimal --component rustfmt --component clippy
-          cargo +nightly-2026-07-03 install cargo-sort --locked
+          rustup toolchain install nightly-2026-08-16 --profile minimal --component rustfmt --component clippy
+          cargo +nightly-2026-08-16 install cargo-sort --locked
 
       - name: Format
         shell: bash
-        run: cargo +nightly-2026-07-03 fmt --all --check
+        run: cargo +nightly-2026-08-16 fmt --all --check
 
       - name: Sort
         shell: bash
-        run: cargo +nightly-2026-07-03 sort --workspace --check
+        run: cargo +nightly-2026-08-16 sort --workspace --check
 
       - name: Check
         shell: bash
-        run: cargo +nightly-2026-07-03 check --locked --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
 
       - name: Clippy
         shell: bash
-        run: cargo +nightly-2026-07-03 clippy --workspace --all-targets -- --deny=warnings --deny=clippy::default_trait_access --deny=clippy::arithmetic_side_effects --deny=clippy::manual_let_else --deny=clippy::uninlined-format-args --deny=clippy::used_underscore_binding
+        run: cargo +nightly-2026-08-16 clippy --workspace --all-targets -- --deny=warnings --deny=clippy::default_trait_access --deny=clippy::arithmetic_side_effects --deny=clippy::manual_let_else --deny=clippy::uninlined-format-args --deny=clippy::used_underscore_binding
 
       - name: Test
         shell: bash

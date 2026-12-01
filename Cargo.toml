@@ -21,80 +21,86 @@ manual_let_else = "deny"
 used_underscore_binding = "deny"
 
 [workspace.dependencies]
-agave-logger = { version = "=4.4.0-alpha.2", features = ["agave-unstable-api"] }
+# Shared versions follow Agave v5.0.0-alpha.1's Cargo.lock.
+agave-logger = { version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
 async-std = "1.12.0"
 async-stream = "0.3.6"
-async-trait = "0.1.91"
-chrono = { version = "0.4.45", default-features = false }
+async-trait = "=0.1.92"
+chrono = { version = "=0.4.45", default-features = false }
 clap = { package = "clap", version = "4.6.1" }
-crossbeam-channel = "0.5.16"
+crossbeam-channel = "=0.5.17"
 csv-async = "1.2"
-futures = "0.3.34"
-futures-util = "0.3.34"
-itertools = "0.14.0"
-jemallocator = { package = "tikv-jemallocator", version = "0.6.0", features = [
+futures = "=0.3.34"
+futures-util = "=0.3.34"
+itertools = "=0.15.0"
+jemallocator = { package = "tikv-jemallocator", version = "=0.6.0", features = [
     "unprefixed_malloc_on_supported_platforms",
     "stats",
 ] }
-log = "0.4.33"
-rand = "0.9.4"
+log = "=0.4.35"
+rand = "=0.9.4"
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-solana-clap-v3-utils = { version = "=4.4.0-alpha.2", features = ["agave-unstable-api"] }
-solana-cli-config = { version = "=4.4.0-alpha.2" }
-solana-clock = "3.2"
+serde_json = "=1.0.154"
+solana-clap-v3-utils = { version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
+solana-cli-config = { version = "=5.0.0-alpha.1" }
+solana-clock = "=4.0.0"
 solana-commitment-config = "=3.1.1"
 solana-compute-budget-interface = "=3.1.0"
-solana-config-interface = "=2.0.0"
+solana-config-interface = "=2.0.1"
 solana-epoch-info = "=3.1.0"
-solana-epoch-schedule = "=3.3.0"
-solana-faucet = { version = "=4.4.0-alpha.2", features = ["agave-unstable-api"] }
-solana-fee-calculator = "=3.3.0"
-solana-hash = "4.6.0"
-solana-instruction = "=3.5.0"
-solana-keypair = "=3.1.2"
-solana-leader-schedule = { version = "=4.4.0-alpha.2", features = ["agave-unstable-api"] }
-solana-measure = { version = "=4.4.0-alpha.2", features = ["agave-unstable-api"] }
-solana-message = "=4.5.0"
-solana-metrics = { version = "=4.4.0-alpha.2", features = ["agave-unstable-api"] }
+solana-epoch-schedule = "=3.4.0"
+solana-faucet = { version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
+solana-fee-calculator = "=3.4.0"
+solana-hash = "=4.7.0"
+solana-instruction = "=4.0.0"
+solana-keypair = "=4.0.1"
+solana-leader-schedule = { version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
+solana-measure = { version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
+solana-message = "=6.0.0"
+solana-metrics = { version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
 solana-native-token = "=3.0.0"
-solana-net-utils = { version = "=4.4.0-alpha.2", features = ["agave-unstable-api"] }
-solana-pubkey = { version = "=4.3.0", default-features = false }
-solana-pubsub-client = { version = "=4.4.0-alpha.2" }
-solana-rent = "=4.4.0"
-solana-rpc = { version = "=4.4.0-alpha.2", features = ["agave-unstable-api"] }
-solana-rpc-client = { version = "=4.4.0-alpha.2", default-features = false }
-solana-rpc-client-api = { version = "=4.4.0-alpha.2" }
+solana-net-utils = { version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
+solana-pubkey = { version = "=4.4.0", default-features = false }
+solana-pubsub-client = { version = "=5.0.0-alpha.1" }
+solana-rent = "=4.5.0"
+solana-rpc = { version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
+solana-rpc-client = { version = "=5.0.0-alpha.1", default-features = false }
+solana-rpc-client-api = { version = "=5.0.0-alpha.1" }
 solana-sdk-ids = "=3.1.0"
 solana-sha256-hasher = "=3.1.0"
-solana-signature = { version = "3.5.1", default-features = false }
-solana-signer = "=3.0.1"
-solana-streamer = { version = "=4.4.0-alpha.2", features = ["agave-unstable-api"] }
-solana-system-interface = { version = "3.3.0", features = ["alloc", "wincode"] }
-solana-test-validator = { version = "=4.4.0-alpha.2", features = ["agave-unstable-api"] }
+solana-signature = { version = "=3.6.0", default-features = false }
+solana-signer = "=4.0.0"
+solana-streamer = { version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
+solana-system-interface = { version = "=3.3.0", features = ["alloc", "wincode"] }
+solana-test-validator = { version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
 solana-time-utils = "=3.0.0"
-solana-tpu-client-next = { version = "=4.4.0-alpha.2", features = ["agave-unstable-api"] }
+solana-tpu-client-next = { version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
 solana-tpu-tools-common = { path = "tpu-tools-common", version = "0.1.0" }
-solana-transaction = "4.2.0"
-solana-transaction-status = { version = "=4.4.0-alpha.2", features = ["agave-unstable-api"] }
+solana-transaction = "=6.0.0"
+solana-transaction-status = { version = "=5.0.0-alpha.1", features = ["agave-unstable-api"] }
 spl-memo-interface = "=2.1.0"
-thiserror = "2.0.19"
-tokio = "1.53.1"
-tokio-stream = "0.1.18"
-tokio-util = "0.7.19"
+thiserror = "=2.0.21"
+tokio = "=1.53.3"
+tokio-stream = "=0.1.19"
+tokio-util = "=0.7.19"
 # the same as used by yellowstone-grpc-client
-tonic = "=0.14.6"
-tracing = "=0.1.41"
-wincode = { version = "0.6.1", features = ["derive"] }
-# Use updated version of yellowstone-grpc to match Solana version
-yellowstone-grpc-client = { version = "13.1.0" }
-yellowstone-grpc-proto = { version = "12.*" }
+tonic = "=0.14.9"
+tracing = "=0.1.44"
+wincode = { version = "=0.6.3", features = ["derive"] }
+# Keep the Yellowstone client and proto aligned and compatible with Agave's solana-pubkey pin.
+yellowstone-grpc-client = { version = "=17.0.0" }
+yellowstone-grpc-proto = { version = "=14.0.1" }
 
 [patch.crates-io]
+blstrs = { git = "https://github.com/anza-xyz/blstrs", rev = "a1faffa3420bdaf4102425c43f00cdd815d4f145" }
 # for details, see https://github.com/anza-xyz/crossbeam/commit/5ee1c6ec671d94db14ed9238eb99e59a84555aad
 crossbeam-epoch = { git = "https://github.com/anza-xyz/crossbeam", rev = "5ee1c6ec671d94db14ed9238eb99e59a84555aad" }
 librocksdb-sys = { git = "https://github.com/anza-xyz/rust-rocksdb", rev = "4dba80dfe9434e595a971f5b2985ff9ba4fb31e7" }
 rocksdb = { git = "https://github.com/anza-xyz/rust-rocksdb", rev = "4dba80dfe9434e595a971f5b2985ff9ba4fb31e7" }
+
+# Match Agave's optimization for signature verification during test-validator runs.
+[profile.dev.package.solana-ed25519]
+opt-level = 3
 
 [profile.release-with-debug]
 inherits = "release"
