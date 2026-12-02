@@ -127,6 +127,7 @@ fn build_request(payers_pubkeys: &[Pubkey], check_all_transactions: bool) -> Sub
                 account_include: payers_pubkeys.iter().map(|pk| pk.to_string()).collect(),
                 account_exclude: vec![],
                 account_required: vec![],
+                cuckoo_account_include: None,
                 token_accounts: None,
             },
         );
@@ -155,6 +156,7 @@ fn build_request(payers_pubkeys: &[Pubkey], check_all_transactions: bool) -> Sub
         accounts_data_slice: vec![],
         ping: None,
         from_slot: None,
+        block_footer: HashMap::new(),
     }
 }
 
@@ -616,6 +618,34 @@ fn find_tx_ticks(entries: &[EntryRecord]) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscribes_to_confirmed_transactions_for_payers() {
+        let payer = Pubkey::new_unique();
+        let request = build_request(&[payer], false);
+        let filter = &request.transactions["rate-latency-tool"];
+
+        assert_eq!(request.commitment, Some(CommitmentLevel::Confirmed as i32));
+        assert_eq!(filter.vote, Some(false));
+        assert_eq!(filter.failed, Some(false));
+        assert_eq!(filter.account_include, vec![payer.to_string()]);
+        assert!(filter.cuckoo_account_include.is_none());
+        assert!(request.block_footer.is_empty());
+    }
+
+    #[test]
+    fn subscribes_to_all_transactions_without_a_payer_filter() {
+        let request = build_request(&[Pubkey::new_unique()], true);
+
+        assert_eq!(
+            request.transactions,
+            HashMap::from([(
+                "rate-latency-tool".to_string(),
+                SubscribeRequestFilterTransactions::default(),
+            )])
+        );
+        assert!(request.block_footer.is_empty());
+    }
 
     fn make_entry(index: u64, executed_transaction_count: u64) -> EntryRecord {
         EntryRecord {
