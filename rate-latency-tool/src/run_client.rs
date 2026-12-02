@@ -27,7 +27,7 @@ use {
         leader_updater::create_leader_updater,
     },
     solana_transaction::{Transaction, versioned::VersionedTransaction},
-    std::{num::NonZeroUsize, sync::Arc, time::Duration},
+    std::{sync::Arc, time::Duration},
     tokio::{
         sync::{mpsc, watch},
         task::JoinSet,
@@ -183,8 +183,7 @@ pub async fn run_client(
             let config = ConnectionWorkersSchedulerConfig {
                 bind: BindTarget::Address(bind),
                 stake_identity: validator_identity.map(|ident| StakeIdentity::new(&ident)),
-                num_connections: NonZeroUsize::new(num_max_open_connections)
-                    .expect("num-max-open-connections must be non-zero"),
+                num_connections: num_max_open_connections,
                 // If worker is busy sending previous transaction, better drop the
                 // current one because timestamp will be driffted.
                 worker_channel_size: 1,

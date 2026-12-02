@@ -3,10 +3,10 @@ use {
     solana_clap_v3_utils::input_parsers::parse_url,
     solana_commitment_config::CommitmentConfig,
     solana_tpu_tools_common::cli::{
-        AccountParams, LeaderTracker, ReadAccounts, WriteAccounts, parse_and_normalize_url,
+        LeaderTracker, ReadAccounts, parse_and_normalize_url, parse_balance,
         parse_duration_ms, parse_duration_sec,
     },
-    std::{net::SocketAddr, path::PathBuf},
+    std::{net::SocketAddr, num::NonZeroUsize, path::PathBuf},
     tokio::time::Duration,
 };
 
@@ -79,6 +79,36 @@ pub enum Command {
     WriteAccounts(WriteAccounts),
 }
 
+#[derive(Args, Copy, Clone, Debug, PartialEq, Eq)]
+#[clap(rename_all = "kebab-case")]
+pub struct AccountParams {
+    #[clap(
+        long,
+        default_value = "8",
+        help = "Number of payer accounts, using few of them allows to avoid `AccountInUse` errors."
+    )]
+    pub num_payers: usize,
+
+    #[clap(
+        long,
+        default_value = "1SOL",
+        value_parser = parse_balance,
+        help = "Payer account balance in SOL or LAMPORTS,\n\
+                used to fund creation of other accounts and for transactions.\n"
+    )]
+    pub payer_account_balance: u64,
+}
+
+#[derive(Args, Debug, PartialEq, Eq, Clone)]
+#[clap(rename_all = "kebab-case")]
+pub struct WriteAccounts {
+    #[clap(long, help = "File to save the created accounts into.")]
+    pub accounts_file: PathBuf,
+
+    #[clap(flatten)]
+    pub account_params: AccountParams,
+}
+
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
 #[clap(rename_all = "kebab-case")]
 pub struct ExecutionParams {
@@ -107,10 +137,10 @@ pub struct ExecutionParams {
 
     #[clap(
         long,
-        default_value_t = 16,
+        default_value = "16",
         help = "Max number of connections to keep open."
     )]
-    pub num_max_open_connections: usize,
+    pub num_max_open_connections: NonZeroUsize,
 
     #[clap(
         long,
@@ -202,7 +232,7 @@ mod tests {
                 staked_identity_file: Some(PathBuf::from(&keypair_file_name)),
                 bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)), 0),
                 duration: Some(Duration::from_secs(120)),
-                num_max_open_connections: 16,
+                num_max_open_connections: NonZeroUsize::new(16).unwrap(),
                 send_interval: Duration::from_millis(100),
                 send_fanout: 3,
                 compute_unit_price: None,

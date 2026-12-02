@@ -12,7 +12,7 @@ needs the same account setup or leader-tracking behavior.
 
 - `accounts_file`: read and write payer account files, create ephemeral payer
   accounts, and create file-persisted payer accounts.
-- `accounts_creator`: RPC-backed payer account creation with balance checks,
+- `accounts_creator`: RPC or TPU payer account creation with balance checks,
   airdrop support, batching, and partial-result persistence on failure.
 - `cli`: shared Clap argument structs and parsers for account options, account
   files, URLs, durations, balances, and leader tracker selection.
