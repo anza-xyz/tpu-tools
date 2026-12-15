@@ -91,6 +91,21 @@ impl LeaderUpdaterFactory {
         }
     }
 
+    /// Transfers the updater and its optional background service to a single client.
+    pub(crate) fn into_parts(
+        self,
+    ) -> (Box<dyn LeaderUpdaterWithSlot>, Option<LeaderUpdateService>) {
+        match self {
+            Self::Pinned { address } => (
+                Box::new(PinnedLeaderUpdater {
+                    addresses: vec![address],
+                }),
+                None,
+            ),
+            Self::SharedNodeAddress { provider, service } => (Box::new(provider), Some(service)),
+        }
+    }
+
     /// Stops the shared leader update service, if this factory owns one.
     pub async fn shutdown(self) -> Result<(), Error> {
         match self {
@@ -108,7 +123,7 @@ pub enum LeaderUpdateService {
 }
 
 impl LeaderUpdateService {
-    async fn shutdown(self) -> Result<(), Error> {
+    pub(crate) async fn shutdown(self) -> Result<(), Error> {
         match self {
             Self::Websocket(service) => service.shutdown().await.map_err(Error::from),
             Self::Yellowstone(mut service) => service.shutdown().await.map_err(Error::from),

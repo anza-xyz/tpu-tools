@@ -7,9 +7,11 @@
 use {
     crate::{
         accounts_file::{AccountsFile, write_accounts_file},
-        blockhash_updater::BlockhashUpdater,
+        blockhash_updater::{BlockhashUpdater, BlockhashUpdaterError},
         cli::LeaderTracker,
-        leader_updater::{self, LEADER_TPU_CACHE_CONFIG, create_leader_updater},
+        leader_updater::{
+            self, LEADER_TPU_CACHE_CONFIG, LeaderUpdateService, create_leader_updater,
+        },
         tpu_accounts_creator,
     },
     chrono::prelude::Utc,
@@ -30,7 +32,7 @@ use {
     std::{net::SocketAddr, path::PathBuf, sync::Arc},
     thiserror::Error,
     tokio::time::{Duration, sleep, timeout},
-    tokio_util::sync::CancellationToken,
+    tokio_util::sync::{CancellationToken, DropGuard},
 };
 
 /// How many transactions send concurrently.
@@ -58,9 +60,12 @@ pub enum Transport {
     Tpu(Box<TpuTransport>),
 }
 
-/// TPU client settings and a caller-owned leader updater handle.
+/// TPU client settings and the leader update service owned by account creation.
 pub struct TpuTransport {
     pub leader_updater: Box<dyn LeaderUpdater>,
+    leader_service: Option<LeaderUpdateService>,
+    // Also stop the tracker if its transport or the account-creation future is dropped.
+    _tracker_guard: DropGuard,
     pub bind: SocketAddr,
     pub stake_identity: Option<Keypair>,
     pub leader_send_fanout: usize,
@@ -82,18 +87,21 @@ pub async fn create_tpu_transport(
     let stake_identity = staked_identity_file
         .map(|path| Keypair::read_from_file(&path).map_err(|_| Error::KeypairRead(path)))
         .transpose()?;
-    let leader_updater = create_leader_updater(
+    let tracker_cancel = cancel.child_token();
+    let tracker_guard = tracker_cancel.clone().drop_guard();
+    let (leader_updater, leader_service) = create_leader_updater(
         rpc_client,
         leader_tracker,
         LEADER_TPU_CACHE_CONFIG,
         websocket_url,
-        cancel.child_token(),
+        tracker_cancel,
     )
     .await?
-    .create_updater()
-    .await?;
+    .into_parts();
     Ok(Transport::Tpu(Box::new(TpuTransport {
         leader_updater,
+        leader_service,
+        _tracker_guard: tracker_guard,
         bind,
         stake_identity,
         leader_send_fanout,
@@ -111,6 +119,7 @@ pub struct TpuAccountCreationConfig {
     pub tpu_resend_margin: Duration,
     pub expiry_check_interval: Duration,
     pub blockhash_refresh_interval: Duration,
+    /// Maximum wait for funding progress. The initial blockhash wait is also capped at 10 seconds.
     pub stall_timeout: Duration,
 }
 
@@ -168,6 +177,12 @@ pub enum Error {
     #[error(transparent)]
     LeaderUpdater(#[from] leader_updater::Error),
 
+    #[error("Timed out after {0:?} waiting for the initial finalized blockhash from RPC")]
+    InitialBlockhashTimeout(Duration),
+
+    #[error(transparent)]
+    BlockhashUpdater(#[from] BlockhashUpdaterError),
+
     #[error("TPU in-flight capacity and status poll interval must be nonzero")]
     InvalidTpuConfig,
 }
@@ -221,20 +236,30 @@ impl AccountsCreator {
         let Self { funding, transport } = self;
         match transport {
             Transport::Rpc => funding.create_with_rpc().await,
-            Transport::Tpu(transport) => {
-                transport.config.validate()?;
-                if transport.cancel.is_cancelled() {
-                    return Err(Error::CreateAccountFailure);
+            Transport::Tpu(mut transport) => {
+                let service = transport.leader_service.take();
+                let result = async {
+                    transport.config.validate()?;
+                    if transport.cancel.is_cancelled() {
+                        return Err(Error::CreateAccountFailure);
+                    }
+                    funding.ensure_authority_balance().await?;
+                    tpu_accounts_creator::create(
+                        funding.rpc_client,
+                        funding.authority,
+                        funding.num_payers,
+                        funding.initial_account_balance_lamports,
+                        *transport,
+                    )
+                    .await
                 }
-                funding.ensure_authority_balance().await?;
-                tpu_accounts_creator::create(
-                    funding.rpc_client,
-                    funding.authority,
-                    funding.num_payers,
-                    funding.initial_account_balance_lamports,
-                    *transport,
-                )
-                .await
+                .await;
+                if let Some(service) = service
+                    && let Err(err) = service.shutdown().await
+                {
+                    warn!("Account-creation leader tracker shutdown failed: {err}");
+                }
+                result
             }
         }
     }

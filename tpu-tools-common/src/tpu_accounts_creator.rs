@@ -31,6 +31,8 @@ use {
     tokio_util::sync::CancellationToken,
 };
 
+const MAX_INITIAL_BLOCKHASH_WAIT: Duration = Duration::from_secs(10);
+
 pub(crate) async fn create(
     rpc_client: Arc<RpcClient>,
     authority: Keypair,
@@ -44,9 +46,9 @@ pub(crate) async fn create(
         max_connections,
         config,
         cancel,
+        ..
     }: TpuTransport,
 ) -> Result<AccountsFile, Error> {
-    config.validate()?;
     let mut state = CreationState::new(num_payers, config.resend_interval(leader_send_fanout));
     let socket = bind_to(bind.ip(), bind.port()).map_err(Error::Bind)?;
     let (sender, client) = ClientBuilder::new(leader_updater)
@@ -56,10 +58,10 @@ pub(crate) async fn create(
         .max_cache_size(NonZero::new(max_connections).unwrap())
         .sender_channel_size(config.max_in_flight_transactions)
         .build()?;
-    state
+    let result = state
         .run(rpc_client, &authority, balance, &sender, &config, &cancel)
-        .await;
-    let result = state.finish(Path::new("."));
+        .await
+        .and_then(|()| state.finish(Path::new(".")));
     drop(sender);
     if let Err(err) = client.shutdown().await {
         warn!("Account-creation TPU client shutdown failed: {err}");
@@ -167,17 +169,18 @@ impl CreationState {
         sender: &TransactionSender,
         config: &crate::accounts_creator::TpuAccountCreationConfig,
         cancel: &CancellationToken,
-    ) {
+    ) -> Result<(), Error> {
         let refresh_interval = if config.blockhash_refresh_interval.is_zero() {
             config.status_poll_interval
         } else {
             config.blockhash_refresh_interval
         };
         if self.to_sign.is_empty() && self.pending.is_empty() {
-            return;
+            return Ok(());
         }
-        let Ok((blockhashes, updater_task)) = timeout(
-            Duration::from_secs(2),
+        let initial_wait = config.stall_timeout.min(MAX_INITIAL_BLOCKHASH_WAIT);
+        let (blockhashes, updater_task) = timeout(
+            initial_wait,
             BlockhashUpdater::spawn(
                 rpc_client.clone(),
                 CommitmentConfig::finalized(),
@@ -186,9 +189,8 @@ impl CreationState {
             ),
         )
         .await
-        .expect("BlockhashUpdater service should start.") else {
-            return;
-        };
+        .map_err(|_| Error::InitialBlockhashTimeout(initial_wait))??;
+        self.last_progress = Instant::now();
         let mut finalized_height = 0;
         let mut last_resend = Instant::now();
         let mut funding_tick = time::interval(config.status_poll_interval);
@@ -218,13 +220,13 @@ impl CreationState {
                     let retries = self
                         .process_pending_transactions(&rpc_client, finalized_height, resend_due)
                         .await;
-                    let blockhash = *blockhashes.borrow();
+                    let (blockhash, last_valid_block_height) = *blockhashes.borrow();
                     if !self.send_funding_transactions(
                         authority,
                         balance,
                         sender,
                         config,
-                        blockhash,
+                        (blockhash, last_valid_block_height),
                         finalized_height,
                         retries,
                     ) {
@@ -251,6 +253,7 @@ impl CreationState {
         if let Err(err) = updater_task.await {
             warn!("Funding blockhash updater task failed: {err}");
         }
+        Ok(())
     }
 
     /// Returns false if funding has stalled or the TPU sender has closed.
@@ -260,7 +263,7 @@ impl CreationState {
         balance: u64,
         sender: &TransactionSender,
         config: &crate::accounts_creator::TpuAccountCreationConfig,
-        (hash, last_valid_height): (Hash, u64),
+        (blockhash, last_valid_block_height): (Hash, u64),
         finalized_height: u64,
         retries: Vec<Signature>,
     ) -> bool {
@@ -273,12 +276,12 @@ impl CreationState {
                 return false;
             }
         }
-        while last_valid_height >= finalized_height
+        while last_valid_block_height >= finalized_height
             && self.pending.len() < config.max_in_flight_transactions
             && !self.to_sign.is_empty()
             && self.last_progress.elapsed() < config.stall_timeout
         {
-            let signature = self.sign(authority, balance, hash, last_valid_height);
+            let signature = self.sign(authority, balance, blockhash, last_valid_block_height);
             if !self.send(sender, &signature, false) {
                 return false;
             }
@@ -466,7 +469,9 @@ mod tests {
     use {
         super::*,
         crate::{
-            accounts_creator::TpuAccountCreationConfig, accounts_file::read_accounts_file,
+            accounts_creator::{TpuAccountCreationConfig, Transport, create_tpu_transport},
+            accounts_file::read_accounts_file,
+            cli::LeaderTracker,
             leader_updater::LeaderUpdaterFactory,
         },
         async_trait::async_trait,
@@ -617,7 +622,8 @@ mod tests {
         let mut state = CreationState::new(num_payers, Duration::from_millis(1));
         state
             .run(Arc::new(rpc), &Keypair::new(), 1, &sender, &config, &cancel)
-            .await;
+            .await
+            .unwrap();
         drop(sender);
         client.shutdown().await.unwrap();
         state
@@ -632,6 +638,33 @@ mod tests {
             stall_timeout: Duration::from_secs(2),
             ..TpuAccountCreationConfig::default()
         }
+    }
+
+    #[tokio::test]
+    async fn initial_blockhash_timeout_reaches_the_caller() {
+        let stall_timeout = Duration::from_millis(20);
+        let rpc = Arc::new(RpcClient::new_mock("fails".to_string()));
+        let Transport::Tpu(mut transport) = create_tpu_transport(
+            rpc.clone(),
+            String::new(),
+            LeaderTracker::PinnedLeaderTracker {
+                address: "127.0.0.1:9".parse().unwrap(),
+            },
+            "127.0.0.1:0".parse().unwrap(),
+            None,
+            1,
+            1,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap() else {
+            unreachable!()
+        };
+        transport.config.stall_timeout = stall_timeout;
+        let result = create(rpc, Keypair::new(), 1, 1, *transport).await;
+        assert!(
+            matches!(result, Err(Error::InitialBlockhashTimeout(wait)) if wait == stall_timeout)
+        );
     }
 
     #[test]
@@ -847,7 +880,8 @@ mod tests {
                 &config(),
                 &CancellationToken::new(),
             )
-            .await;
+            .await
+            .unwrap();
         assert!(state.counters.client_closed);
         assert_eq!(state.pending.len(), 1);
         assert_eq!(state.to_sign.len(), 3);
