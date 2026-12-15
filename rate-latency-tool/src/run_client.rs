@@ -27,7 +27,7 @@ use {
         leader_updater::create_leader_updater,
     },
     solana_transaction::{Transaction, versioned::VersionedTransaction},
-    std::{num::NonZeroUsize, sync::Arc, time::Duration},
+    std::{sync::Arc, time::Duration},
     tokio::{
         sync::{mpsc, watch},
         task::JoinSet,
@@ -150,12 +150,13 @@ pub async fn run_client(
         });
     }
 
-    let blockhash = rpc_client
-        .get_latest_blockhash()
+    let commitment = rpc_client.commitment();
+    let initial_blockhash = rpc_client
+        .get_latest_blockhash_with_commitment(commitment)
         .await
         .expect("Blockhash request should not fail.");
-    let (blockhash_sender, blockhash_receiver) = watch::channel(blockhash);
-    let blockhash_updater = BlockhashUpdater::new(rpc_client.clone(), blockhash_sender);
+    let (blockhash_sender, blockhash_receiver) = watch::channel(initial_blockhash);
+    let blockhash_updater = BlockhashUpdater::new(rpc_client.clone(), commitment, blockhash_sender);
 
     tasks.spawn(async move {
         blockhash_updater.run().await?;
@@ -183,8 +184,7 @@ pub async fn run_client(
             let config = ConnectionWorkersSchedulerConfig {
                 bind: BindTarget::Address(bind),
                 stake_identity: validator_identity.map(|ident| StakeIdentity::new(&ident)),
-                num_connections: NonZeroUsize::new(num_max_open_connections)
-                    .expect("num-max-open-connections must be non-zero"),
+                num_connections: num_max_open_connections,
                 // If worker is busy sending previous transaction, better drop the
                 // current one because timestamp will be driffted.
                 worker_channel_size: 1,
@@ -208,7 +208,7 @@ pub async fn run_client(
                 cancel.clone(),
                 |current_slot| {
                     let payer = payer_iter.next().unwrap();
-                    let blockhash = *blockhash_receiver.borrow();
+                    let (blockhash, _) = *blockhash_receiver.borrow();
                     let timestamp = timestamp();
                     let copy_tx_id = tx_id;
                     tx_id = tx_id.wrapping_add(1);

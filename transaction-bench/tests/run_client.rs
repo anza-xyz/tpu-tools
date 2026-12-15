@@ -21,8 +21,9 @@ use {
     solana_signer::Signer,
     solana_test_validator::TestValidatorGenesis,
     solana_tpu_tools_common::{
+        accounts_creator::Transport,
         accounts_file::create_ephemeral_accounts,
-        cli::{AccountParams, LeaderTracker},
+        cli::{AccountCreationTransport, AccountParams, LeaderTracker},
     },
     solana_transaction_bench::{
         cli::{
@@ -108,6 +109,7 @@ fn test_transactions_sending() {
         let account_params = AccountParams {
             num_payers: 25,
             payer_account_balance: 1_000_000,
+            account_creation_transport: AccountCreationTransport::Rpc,
         };
 
         let accounts = create_ephemeral_accounts(
@@ -116,6 +118,7 @@ fn test_transactions_sending() {
             account_params.num_payers,
             account_params.payer_account_balance,
             true,
+            Transport::Rpc,
         )
         .await?;
         run_client(

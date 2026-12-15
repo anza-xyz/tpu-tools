@@ -38,7 +38,7 @@ pub enum TransactionGeneratorError {
 
 pub struct TransactionGenerator {
     accounts: AccountsFile,
-    blockhash_receiver: watch::Receiver<Hash>,
+    blockhash_receiver: watch::Receiver<(Hash, u64)>,
     transactions_senders: Vec<Sender<WireTransaction>>,
     transaction_params: TransactionParams,
     compute_unit_price: Option<u64>,
@@ -74,7 +74,7 @@ impl TransactionGenerator {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         accounts: AccountsFile,
-        blockhash_receiver: watch::Receiver<Hash>,
+        blockhash_receiver: watch::Receiver<(Hash, u64)>,
         transactions_senders: Vec<Sender<WireTransaction>>,
         transaction_params: TransactionParams,
         compute_unit_price: Option<u64>,
@@ -162,7 +162,7 @@ impl TransactionGenerator {
             if self.transactions_senders.iter().all(|s| s.is_closed()) {
                 return Err(TransactionGeneratorError::ReceiverDropped);
             }
-            let blockhash = *self.blockhash_receiver.borrow();
+            let (blockhash, _) = *self.blockhash_receiver.borrow();
 
             while futures.len() < self.workers_pull_size {
                 if let Some(next_batch_deadline) = next_batch_at {

@@ -189,20 +189,24 @@ async fn delete_accounts(
     let mut num_send_batch_attempts = 0;
     let mut num_continuous_failed_attempts = 0;
 
-    let blockhash = loop {
+    let commitment = rpc_client.commitment();
+    let initial_blockhash = loop {
         if num_continuous_failed_attempts >= max_continuous_failed_attempts {
             return 0;
         }
 
-        if let Ok(bh) = rpc_client.get_latest_blockhash().await {
+        if let Ok(bh) = rpc_client
+            .get_latest_blockhash_with_commitment(commitment)
+            .await
+        {
             break bh;
         }
         num_continuous_failed_attempts += 1;
         sleep(ACCOUNT_DELETION_SLEEP_INTERVAL).await;
     };
 
-    let (blockhash_sender, blockhash_receiver) = watch::channel(blockhash);
-    let blockhash_updater = BlockhashUpdater::new(rpc_client.clone(), blockhash_sender);
+    let (blockhash_sender, blockhash_receiver) = watch::channel(initial_blockhash);
+    let blockhash_updater = BlockhashUpdater::new(rpc_client.clone(), commitment, blockhash_sender);
 
     tokio::spawn(async move { blockhash_updater.run().await });
 
@@ -216,7 +220,7 @@ async fn delete_accounts(
             break;
         }
 
-        let blockhash = *blockhash_receiver.borrow();
+        let (blockhash, _) = *blockhash_receiver.borrow();
         let current_batch_size = calculate_batch_size(
             num_accounts,
             num_deleted_accounts,

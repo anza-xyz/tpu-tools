@@ -11,7 +11,7 @@
 //!
 //! - [`accounts_file`]: read and write payer account files, and create
 //!   ephemeral or file-persisted payer accounts.
-//! - [`accounts_creator`]: RPC-backed payer account creation.
+//! - [`accounts_creator`]: RPC or TPU payer account creation.
 //! - [`accounts_deleter`]: RPC-backed payer account draining.
 //! - [`cli`]: shared Clap argument structs and parsers.
 //! - [`blockhash_updater`]: background RPC polling for fresh blockhashes.
@@ -31,4 +31,5 @@ pub mod blockhash_updater;
 pub mod cli;
 mod custom_geyser_node_address_service;
 pub mod leader_updater;
+mod tpu_accounts_creator;
 pub mod yellowstone_leader_tracker;
