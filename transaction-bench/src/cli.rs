@@ -1,6 +1,9 @@
 use {
     crate::priority_fee::PriorityFeeMode,
-    clap::{Args, Parser, Subcommand, crate_description, crate_name, crate_version, value_parser},
+    clap::{
+        Args, Parser, Subcommand, builder::ArgPredicate, crate_description, crate_name,
+        crate_version, value_parser,
+    },
     solana_clap_v3_utils::{
         input_parsers::parse_url_or_moniker, input_validators::normalize_to_url_if_moniker,
     },
@@ -332,7 +335,13 @@ pub struct SimpleTransferTxParams {
     )]
     pub max_lamports_to_transfer: u64,
 
-    #[clap(long, default_value = "600", help = "Transfer transaction CU budget.")]
+    #[clap(
+        long,
+        default_value = "600",
+        default_value_if("instruction_padding_data_size", ArgPredicate::IsPresent, Some("2234")),
+        help = "Transfer transaction CU budget. Defaults to 600, or to 2234 with \
+                --instruction-padding-data-size."
+    )]
     pub transfer_tx_cu_budget: u32,
 
     #[clap(
