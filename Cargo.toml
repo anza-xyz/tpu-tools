@@ -19,6 +19,7 @@ arithmetic_side_effects = "deny"
 default_trait_access = "deny"
 manual_let_else = "deny"
 used_underscore_binding = "deny"
+uninlined_format_args = "deny"
 
 [workspace.dependencies]
 # Shared versions follow Agave v5.0.0-alpha.1's Cargo.lock.
