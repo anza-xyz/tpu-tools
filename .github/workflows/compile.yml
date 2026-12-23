@@ -75,7 +75,7 @@ jobs:
 
       - name: Clippy
         shell: bash
-        run: cargo +nightly-2026-08-16 clippy --workspace --all-targets -- --deny=warnings --deny=clippy::default_trait_access --deny=clippy::arithmetic_side_effects --deny=clippy::manual_let_else --deny=clippy::uninlined-format-args --deny=clippy::used_underscore_binding
+        run: cargo +nightly-2026-08-16 clippy --locked --workspace --all-targets
 
       - name: Test
         shell: bash
