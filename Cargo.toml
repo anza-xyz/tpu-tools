@@ -83,7 +83,7 @@ spl-memo-interface = "=2.1.0"
 thiserror = "=2.0.21"
 tokio = "=1.53.3"
 tokio-stream = "=0.1.19"
-tokio-util = "=0.7.19"
+tokio-util = "=0.7.20"
 # the same as used by yellowstone-grpc-client
 tonic = "=0.14.9"
 tracing = "=0.1.44"
