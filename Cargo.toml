@@ -85,7 +85,7 @@ tokio = "=1.53.3"
 tokio-stream = "=0.1.19"
 tokio-util = "=0.7.19"
 # the same as used by yellowstone-grpc-client
-tonic = "=0.14.9"
+tonic = "=0.14.11"
 tracing = "=0.1.44"
 wincode = { version = "=0.6.3", features = ["derive"] }
 # Keep the Yellowstone client and proto aligned and compatible with Agave's solana-pubkey pin.
